@@ -45,6 +45,27 @@ jobs:
           aws-secret-access-key: ${{ secrets.CDN_YOUR_APP_NAME_AWS_SECRET_ACCESS_KEY }}
 ```
 
+#### Upload to prod-staging
+
+`prod-staging` (`https://staging.cdn.flipdish.com`) mirrors production's containers and cache rules but has no AWS failover copy, so no AWS keys. Use the `CDN_STAGING_*` org secrets:
+
+```yaml
+- name: Upload to prod-staging CDN
+  uses: flipdishbytes/flipdish-cdn-upload@v1.5
+  with:
+    environment: prod-staging
+    container-name: "your-app-name"
+    source-directory: "./dist/assets"
+    azure-connection-string: ${{ secrets.CDN_STAGING_AZURE_CONNECTION_STRING }}
+    purge-cdn: "true"
+    cloudflare-zone-id: ${{ vars.CDN_STAGING_CLOUDFLARE_ZONE_ID }}
+    cloudflare-api-token: ${{ secrets.CDN_STAGING_CLOUDFLARE_API_TOKEN }}
+    # SPAs with a custom domain: portal.flipdish.com -> portal.staging.cdn.flipdish.com
+    # cloudflare-custom-domain: "your-app.staging.cdn.flipdish.com"
+```
+
+With `environment: prod-staging` the AWS upload and CloudFront steps are skipped, the purge defaults to `staging.cdn.flipdish.com`, and the action refuses the production storage account.
+
 #### With Container Cleaning
 
 Delete orphaned files (files in container but not in source) after uploading:
@@ -131,11 +152,12 @@ Test the upload without actually uploading files:
 
 | Input | Required | Default | Description |
 |-------|----------|---------|-------------|
+| `environment` | No | `production` | `production` (cdn.flipdish.com, Azure + AWS) or `prod-staging` (staging.cdn.flipdish.com, Azure only) |
 | `container-name` | Yes | - | Name of the CDN container (e.g., fonts, icons, menus) |
 | `source-directory` | Yes | - | Local directory path containing files to upload |
 | `azure-connection-string` | Yes | - | Azure Storage connection string |
-| `aws-access-key-id` | Yes | - | AWS Access Key ID for S3 upload |
-| `aws-secret-access-key` | Yes | - | AWS Secret Access Key for S3 upload |
+| `aws-access-key-id` | Production only | - | AWS Access Key ID for S3 upload |
+| `aws-secret-access-key` | Production only | - | AWS Secret Access Key for S3 upload |
 | `dry-run` | No | `false` | Perform a dry run without actually uploading |
 | `clean-container` | No | `false` | Delete orphaned files in container after uploading |
 | `purge-cdn` | No | `false` | Purge CDN cache after upload |
@@ -204,6 +226,26 @@ stages:
               azureConnectionString: $(CDN_AZURE_CONNECTION_STRING)
               aws-access-key-id: $(CDN_YOUR_APP_NAME_AWS_ACCESS_KEY_ID)
               aws-secret-access-key: $(CDN_YOUR_APP_NAME_AWS_SECRET_ACCESS_KEY)
+```
+
+#### Upload to prod-staging
+
+Add the `CDN-STAGING-Credentials` variable group and set `environment: prod-staging` (no AWS parameters):
+
+```yaml
+variables:
+  - group: CDN-STAGING-Credentials
+
+steps:
+  - template: ".azure/upload-to-cdn.yml@CdnUpload"
+    parameters:
+      environment: prod-staging
+      containerName: "your-app-name"
+      sourceDirectory: "$(Build.SourcesDirectory)/dist/assets"
+      azureConnectionString: $(CDN_STAGING_AZURE_CONNECTION_STRING)
+      purgeCdn: true
+      cloudflareZoneId: $(CDN_STAGING_CLOUDFLARE_ZONE_ID)
+      cloudflareApiToken: $(CDN_STAGING_CLOUDFLARE_API_TOKEN)
 ```
 
 #### With Container Cleaning
@@ -282,11 +324,12 @@ When a custom domain is provided, two separate cache purge requests are made:
 
 | Parameter | Required | Default | Description |
 |-----------|----------|---------|-------------|
+| `environment` | No | `production` | `production` (cdn.flipdish.com, Azure + AWS) or `prod-staging` (staging.cdn.flipdish.com, Azure only) |
 | `containerName` | Yes | - | Name of the CDN container (e.g., fonts, icons, menus) |
 | `sourceDirectory` | Yes | - | Local directory path containing files to upload |
 | `azureConnectionString` | Yes | - | Azure Storage connection string |
-| `awsAccessKeyId` | Yes | - | AWS Access Key ID for S3 upload |
-| `awsSecretAccessKey` | Yes | - | AWS Secret Access Key for S3 upload |
+| `awsAccessKeyId` | Production only | - | AWS Access Key ID for S3 upload |
+| `awsSecretAccessKey` | Production only | - | AWS Secret Access Key for S3 upload |
 | `dryRun` | No | `false` | Perform a dry run without actually uploading |
 | `cleanContainer` | No | `false` | Delete orphaned files in container after uploading |
 | `purgeCdn` | No | `false` | Purge CDN cache after upload |

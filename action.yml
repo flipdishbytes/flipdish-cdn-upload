@@ -7,6 +7,10 @@ branding:
   color: "blue"
 
 inputs:
+  environment:
+    description: "Target CDN environment: production (cdn.flipdish.com, Azure + AWS) or prod-staging (staging.cdn.flipdish.com, Azure only)"
+    required: false
+    default: "production"
   container-name:
     description: "Name of the CDN container (e.g., fonts, icons, menus)"
     required: true
@@ -17,11 +21,13 @@ inputs:
     description: "Azure Storage connection string"
     required: true
   aws-access-key-id:
-    description: "AWS Access Key ID"
-    required: true
+    description: "AWS Access Key ID (required for production, not used for prod-staging)"
+    required: false
+    default: ""
   aws-secret-access-key:
-    description: "AWS Secret Access Key"
-    required: true
+    description: "AWS Secret Access Key (required for production, not used for prod-staging)"
+    required: false
+    default: ""
   dry-run:
     description: "Perform a dry run without actually uploading"
     required: false
@@ -55,7 +61,7 @@ inputs:
     required: false
     default: ""
   cloudflare-cdn-hostname:
-    description: "Cloudflare CDN hostname for prefix purge (e.g., cdn.flipdish.com)"
+    description: "Cloudflare CDN hostname for prefix purge. Defaults to cdn.flipdish.com, or staging.cdn.flipdish.com for prod-staging"
     required: false
     default: "cdn.flipdish.com"
   cloudflare-custom-domain:
@@ -82,8 +88,37 @@ runs:
   steps:
     - name: Validate inputs
       shell: bash
+      env:
+        AZURE_STORAGE_CONNECTION_STRING: ${{ inputs.azure-connection-string }}
+        AWS_ACCESS_KEY_ID: ${{ inputs.aws-access-key-id }}
+        AWS_SECRET_ACCESS_KEY: ${{ inputs.aws-secret-access-key }}
       run: |
         echo "🔍 Validating inputs..."
+
+        CDN_ENVIRONMENT="${{ inputs.environment }}"
+        STORAGE_ACCOUNT=$(echo "$AZURE_STORAGE_CONNECTION_STRING" | grep -oP 'AccountName=\K[^;]+' || true)
+        case "$CDN_ENVIRONMENT" in
+          production)
+            if [ -z "$AWS_ACCESS_KEY_ID" ] || [ -z "$AWS_SECRET_ACCESS_KEY" ]; then
+              echo "❌ Error: aws-access-key-id and aws-secret-access-key are required for production (AWS failover copy)"
+              exit 1
+            fi
+            ;;
+          prod-staging)
+            # Staging has no AWS failover stack. Refuse production storage so a
+            # copy-pasted prod secret can't overwrite production files.
+            if [ "$STORAGE_ACCOUNT" = "azurenortheuropecdn" ]; then
+              echo "❌ Error: environment is prod-staging but azure-connection-string is the PRODUCTION storage account."
+              echo "   Use secrets.CDN_STAGING_AZURE_CONNECTION_STRING"
+              exit 1
+            fi
+            ;;
+          *)
+            echo "❌ Error: environment must be 'production' or 'prod-staging' (got '$CDN_ENVIRONMENT')"
+            exit 1
+            ;;
+        esac
+        echo "🌍 Environment: $CDN_ENVIRONMENT (storage account: ${STORAGE_ACCOUNT:-unknown})"
 
         if [ ! -d "${{ inputs.source-directory }}" ]; then
           echo "❌ Error: Source directory does not exist: ${{ inputs.source-directory }}"
@@ -109,6 +144,7 @@ runs:
         az version
 
     - name: Setup AWS CLI
+      if: ${{ inputs.environment != 'prod-staging' }}
       shell: bash
       run: |
         echo "🔧 Checking AWS CLI..."
@@ -260,7 +296,7 @@ runs:
         echo ""
 
     - name: Upload to AWS S3 (Clean Container)
-      if: ${{ inputs.clean-container == 'true' && inputs.dry-run != 'true' }}
+      if: ${{ inputs.environment != 'prod-staging' && inputs.clean-container == 'true' && inputs.dry-run != 'true' }}
       id: aws-upload-clean
       shell: bash
       env:
@@ -312,7 +348,7 @@ runs:
         echo ""
 
     - name: Upload to AWS S3 (Normal)
-      if: ${{ inputs.clean-container != 'true' || inputs.dry-run == 'true' }}
+      if: ${{ inputs.environment != 'prod-staging' && (inputs.clean-container != 'true' || inputs.dry-run == 'true') }}
       id: aws-upload
       shell: bash
       env:
@@ -409,6 +445,9 @@ runs:
         echo "🌐 Purging Cloudflare..."
         if [ -n "${{ inputs.cloudflare-zone-id }}" ] && [ -n "${{ inputs.cloudflare-api-token }}" ]; then
           CDN_HOSTNAME="${{ inputs.cloudflare-cdn-hostname }}"
+          if [ "${{ inputs.environment }}" = "prod-staging" ] && [ "$CDN_HOSTNAME" = "cdn.flipdish.com" ]; then
+            CDN_HOSTNAME="staging.cdn.flipdish.com"
+          fi
           CUSTOM_DOMAIN="${{ inputs.cloudflare-custom-domain }}"
           
           # Purge main CDN hostname
@@ -490,12 +529,18 @@ runs:
         echo "   Files uploaded: $AZURE_FILES"
         echo "   URL: $AZURE_URL"
         echo ""
-        echo "🚀 AWS S3:"
-        echo "   Files uploaded: $AWS_FILES"
-        echo "   URL: $AWS_URL"
-        echo ""
+        if [ "${{ inputs.environment }}" != "prod-staging" ]; then
+          echo "🚀 AWS S3:"
+          echo "   Files uploaded: $AWS_FILES"
+          echo "   URL: $AWS_URL"
+          echo ""
+        fi
         echo "🌐 CDN URLs:"
-        echo "   https://cdn.flipdish.com/${{ inputs.container-name }}/"
-        echo "   https://azure.cdn.flipdish.com/${{ inputs.container-name }}/"
-        echo "   https://aws.cdn.flipdish.com/${{ inputs.container-name }}/"
-        echo "   https://cloudflare.cdn.flipdish.com/${{ inputs.container-name }}/"
+        if [ "${{ inputs.environment }}" = "prod-staging" ]; then
+          echo "   https://staging.cdn.flipdish.com/${{ inputs.container-name }}/"
+        else
+          echo "   https://cdn.flipdish.com/${{ inputs.container-name }}/"
+          echo "   https://azure.cdn.flipdish.com/${{ inputs.container-name }}/"
+          echo "   https://aws.cdn.flipdish.com/${{ inputs.container-name }}/"
+          echo "   https://cloudflare.cdn.flipdish.com/${{ inputs.container-name }}/"
+        fi
